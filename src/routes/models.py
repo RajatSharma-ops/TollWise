@@ -8,6 +8,9 @@ class RawTollItem(BaseModel):
     """
     name: str
     normal_fee: float
+    fee_missing: bool = False
+    plaza_id: Optional[int] = None
+    nh_number: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
 

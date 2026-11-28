@@ -216,9 +216,9 @@ class RouteController:
             tolls_list: List[RawTollItem] = []
             tolls_data = route_data.get("tolls", [])
             for toll in tolls_data:
-                toll_name = toll.get("name")
-                if not toll_name and isinstance(toll.get("start"), dict):
-                    toll_name = toll["start"].get("name")
+                start_node = toll.get("start") if isinstance(toll.get("start"), dict) else {}
+
+                toll_name = toll.get("name") or start_node.get("name")
                 if not toll_name:
                     toll_name = "Unknown Toll Plaza"
                 
@@ -239,7 +239,12 @@ class RouteController:
                 else:
                     fee_missing = True
 
-                raw_plaza_id = toll.get("id") or toll.get("plazaId") or toll.get("tollId")
+                raw_plaza_id = (
+                    toll.get("id")
+                    or toll.get("plazaId")
+                    or toll.get("tollId")
+                    or start_node.get("id")
+                )
                 plaza_id: int | None = None
                 if raw_plaza_id is not None:
                     try:
@@ -247,7 +252,15 @@ class RouteController:
                     except (TypeError, ValueError):
                         plaza_id = None
 
-                nh_number = toll.get("road") or toll.get("highway") or toll.get("nhNumber")
+                nh_number = (
+                    toll.get("road")
+                    or toll.get("highway")
+                    or toll.get("nhNumber")
+                    or start_node.get("road")
+                )
+
+                raw_lat = toll.get("lat") if toll.get("lat") is not None else start_node.get("lat")
+                raw_lng = toll.get("lng") if toll.get("lng") is not None else start_node.get("lng")
 
                 tolls_list.append(
                     RawTollItem(
@@ -256,8 +269,8 @@ class RouteController:
                         fee_missing=fee_missing,
                         plaza_id=plaza_id,
                         nh_number=str(nh_number) if nh_number else None,
-                        latitude=toll.get("lat"),
-                        longitude=toll.get("lng")
+                        latitude=float(raw_lat) if raw_lat is not None else None,
+                        longitude=float(raw_lng) if raw_lng is not None else None,
                     )
                 )
 

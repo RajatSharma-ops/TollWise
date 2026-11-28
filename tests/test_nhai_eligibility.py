@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 
 from main import app
 from src.annual_pass.controller import AnnualPassController, get_annual_pass_controller
-from src.annual_pass.dtos import AnnualPassStatus
-from src.annual_pass.models import DatasetMetadata, EligiblePlazaRecord, EligiblePlazasDataset
+from src.annual_pass.dtos import AnnualPassStatus, MatchClassification
+from src.annual_pass.models import DatasetMetadata, EligiblePlazaRecord, EligiblePlazasDataset, GeoMatchingConfig
 from src.routes.controller import RouteController
 from src.routes.dtos import RouteSearchRequest
 from src.scripts.update_eligible_plazas import (
@@ -258,6 +258,117 @@ class TestAnnualPassMatchingAndCalculation(unittest.TestCase):
         )
         self.assertEqual(res.annual_pass_status, AnnualPassStatus.UNKNOWN)
         self.assertEqual(res.payable_fee, 105.0)
+
+    def test_geo_match_resolves_different_tollguru_and_nhai_names(self):
+        # "Main Toll Plaza (Hilalpur)" vs "Kherki Daula" by coordinate proximity
+        match = self.controller._resolve_plaza_match(
+            plaza_name="Main Toll Plaza (Kherki)",
+            latitude=28.3960,
+            longitude=76.9820,
+        )
+        self.assertEqual(match.classification, MatchClassification.GEO_MATCH)
+        self.assertIsNotNone(match.matched_record)
+        self.assertEqual(match.matched_record.tollplaza_id, 227)
+        self.assertLess(match.distance_km, 0.2)
+
+        eval_res = self.controller.evaluate_toll(
+            plaza_name="Main Toll Plaza (Kherki)",
+            normal_fee=135.0,
+            has_annual_pass=True,
+            latitude=28.3960,
+            longitude=76.9820,
+        )
+        self.assertEqual(eval_res.annual_pass_status, AnnualPassStatus.COVERED)
+        self.assertEqual(eval_res.payable_fee, 0.0)
+
+    def test_geo_ambiguous_close_plazas_never_waive_without_evidence(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = Path(tmpdir) / "close.json"
+            ds = EligiblePlazasDataset(
+                metadata=DatasetMetadata(
+                    source_url="https://rajmargyatra.nhai.gov.in/eligible-toll-plazas",
+                    retrieved_at="2026-11-28T17:50:10.856Z",
+                    total_unique_records=2,
+                ),
+                records=[
+                    EligiblePlazaRecord(
+                        tollplaza_id=1,
+                        plaza_name="North Gate",
+                        normalized_name="north",
+                        latitude=28.5000,
+                        longitude=77.1000,
+                    ),
+                    EligiblePlazaRecord(
+                        tollplaza_id=2,
+                        plaza_name="South Gate",
+                        normalized_name="south",
+                        latitude=28.5020,
+                        longitude=77.1010,
+                    ),
+                ],
+            )
+            p.write_text(ds.model_dump_json(), encoding="utf-8")
+            ctrl = AnnualPassController(dataset_path=p, auto_load=True)
+
+            # Point equidistant between North Gate and South Gate with unrelated name
+            match = ctrl._resolve_plaza_match(
+                plaza_name="Expressway Barrier",
+                latitude=28.5010,
+                longitude=77.1005,
+            )
+            self.assertEqual(match.classification, MatchClassification.AMBIGUOUS_MATCH)
+
+            eval_res = ctrl.evaluate_toll(
+                plaza_name="Expressway Barrier",
+                normal_fee=200.0,
+                has_annual_pass=True,
+                latitude=28.5010,
+                longitude=77.1005,
+            )
+            self.assertEqual(eval_res.annual_pass_status, AnnualPassStatus.UNKNOWN)
+            self.assertEqual(eval_res.payable_fee, 200.0)
+
+    def test_geo_far_away_coordinates_return_no_match_even_if_similar_name(self):
+        # 500+ km away from Kherki Daula -> must NOT match
+        match = self.controller._resolve_plaza_match(
+            plaza_name="Kherki Daula",
+            latitude=19.0760,
+            longitude=72.8777,
+        )
+        self.assertEqual(match.classification, MatchClassification.NO_MATCH)
+
+        eval_res = self.controller.evaluate_toll(
+            plaza_name="Kherki Daula",
+            normal_fee=105.0,
+            has_annual_pass=True,
+            latitude=19.0760,
+            longitude=72.8777,
+        )
+        self.assertEqual(eval_res.annual_pass_status, AnnualPassStatus.NOT_COVERED)
+        self.assertEqual(eval_res.payable_fee, 105.0)
+
+    def test_closed_loop_start_coordinates_parsed_from_tollguru(self):
+        mock_tg = AsyncMock()
+        route_ctrl = RouteController(tollguru_client=mock_tg, annual_pass_controller=self.controller)
+        raw_routes = route_ctrl._parse_tollguru_response(
+            {
+                "routes": [
+                    {
+                        "summary": {"name": "Delhi Mumbai Expressway", "distance": {"value": 200000}, "duration": {"value": 7200}},
+                        "tolls": [
+                            {
+                                "start": {"name": "Main Toll Plaza (Kherki)", "lat": 28.3958, "lng": 76.9818},
+                                "end": {"name": "Exit Plaza", "lat": 28.1994, "lng": 77.1340},
+                                "tagCost": 480.0,
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+        self.assertEqual(len(raw_routes[0].tolls), 1)
+        self.assertAlmostEqual(raw_routes[0].tolls[0].latitude, 28.3958)
+        self.assertAlmostEqual(raw_routes[0].tolls[0].longitude, 76.9818)
 
 
 class TestRouteSearchAndMiddleware(unittest.IsolatedAsyncioTestCase):

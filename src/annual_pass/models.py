@@ -1,3 +1,4 @@
+import os
 from typing import Optional
 from pydantic import BaseModel, Field
 
@@ -33,3 +34,31 @@ class DatasetMetadata(BaseModel):
 class EligiblePlazasDataset(BaseModel):
     metadata: DatasetMetadata
     records: list[EligiblePlazaRecord]
+
+
+class GeoMatchingConfig(BaseModel):
+    """
+    Configurable thresholds for geospatial toll plaza matching.
+    """
+    geo_primary_radius_km: float = Field(
+        default_factory=lambda: float(os.getenv("GEO_PRIMARY_RADIUS_KM", "2.0")),
+        gt=0.0,
+    )
+    geo_max_radius_km: float = Field(
+        default_factory=lambda: float(os.getenv("GEO_MAX_RADIUS_KM", "5.0")),
+        gt=0.0,
+    )
+    geo_ambiguity_gap_km: float = Field(
+        default_factory=lambda: float(os.getenv("GEO_AMBIGUITY_GAP_KM", "0.5")),
+        ge=0.0,
+    )
+    name_similarity_threshold: float = Field(
+        default_factory=lambda: float(os.getenv("NAME_SIMILARITY_THRESHOLD", "0.65")),
+        ge=0.0,
+        le=1.0,
+    )
+    name_verified_similarity_threshold: float = Field(
+        default_factory=lambda: float(os.getenv("NAME_VERIFIED_SIMILARITY_THRESHOLD", "0.85")),
+        ge=0.0,
+        le=1.0,
+    )

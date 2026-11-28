@@ -8,6 +8,14 @@ class AnnualPassStatus(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+class MatchClassification(str, Enum):
+    EXACT_MATCH = "EXACT_MATCH"
+    GEO_MATCH = "GEO_MATCH"
+    NAME_VERIFIED_MATCH = "NAME_VERIFIED_MATCH"
+    AMBIGUOUS_MATCH = "AMBIGUOUS_MATCH"
+    NO_MATCH = "NO_MATCH"
+
+
 class TollEvaluationResult(BaseModel):
     name: str
     normal_fee: float

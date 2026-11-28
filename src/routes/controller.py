@@ -11,7 +11,8 @@ from src.routes.dtos import (
 )
 from src.routes.models import RawRouteItem, RawTollItem
 from src.utils.tollguru_client import TollGuruClient
-from src.annual_pass.controller import AnnualPassController
+from src.annual_pass.controller import AnnualPassController, get_annual_pass_controller
+from src.annual_pass.dtos import AnnualPassStatus
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class RouteController:
 
     def __init__(self, tollguru_client: TollGuruClient | None = None, annual_pass_controller: AnnualPassController | None = None):
         self.tollguru_client = tollguru_client or TollGuruClient()
-        self.annual_pass_controller = annual_pass_controller or AnnualPassController()
+        self.annual_pass_controller = annual_pass_controller or get_annual_pass_controller()
 
     async def search_routes(self, request: RouteSearchRequest) -> RouteSearchResponse:
         """
@@ -72,13 +73,34 @@ class RouteController:
             total_normal_toll = 0.0
             total_payable_toll = 0.0
             total_covered_amount = 0.0
+            eligible_count = 0
+            ineligible_count = 0
+            unknown_count = 0
 
             for raw_toll in raw_route.tolls:
+                if raw_toll.fee_missing:
+                    logger.warning(
+                        "Missing toll amount from TollGuru for plaza='%s' on route='%s'; treating numeric fee as 0.0",
+                        raw_toll.name,
+                        raw_route.name or f"Route {route_idx}",
+                    )
+
                 eval_result = self.annual_pass_controller.evaluate_toll(
                     plaza_name=raw_toll.name,
                     normal_fee=raw_toll.normal_fee,
-                    has_annual_pass=request.annual_pass
+                    has_annual_pass=request.annual_pass,
+                    plaza_id=raw_toll.plaza_id,
+                    nh_number=raw_toll.nh_number,
+                    latitude=raw_toll.latitude,
+                    longitude=raw_toll.longitude,
                 )
+
+                if eval_result.annual_pass_status == AnnualPassStatus.COVERED:
+                    eligible_count += 1
+                elif eval_result.annual_pass_status == AnnualPassStatus.NOT_COVERED:
+                    ineligible_count += 1
+                else:
+                    unknown_count += 1
 
                 toll_response = TollResponse(
                     name=eval_result.name,
@@ -94,6 +116,21 @@ class RouteController:
                     total_covered_amount += (eval_result.normal_fee - eval_result.payable_fee)
 
             savings = total_normal_toll - total_payable_toll
+            matched_count = eligible_count + ineligible_count
+
+            logger.info(
+                "Toll evaluation summary: route='%s' annual_pass=%s extracted=%d matched=%d eligible=%d ineligible=%d unknown_or_ambiguous=%d normal_toll=%.2f covered_toll=%.2f payable_toll=%.2f",
+                raw_route.name or f"Route {route_idx}",
+                request.annual_pass,
+                len(raw_route.tolls),
+                matched_count,
+                eligible_count,
+                ineligible_count,
+                unknown_count,
+                round(total_normal_toll, 2),
+                round(total_covered_amount, 2),
+                round(total_payable_toll, 2),
+            )
 
             evaluated_routes.append(
                 RouteResponse(
@@ -186,6 +223,7 @@ class RouteController:
                     toll_name = "Unknown Toll Plaza"
                 
                 fee = 0.0
+                fee_missing = False
                 if "tagCost" in toll and toll["tagCost"] is not None:
                     fee = _extract_float(toll["tagCost"])
                 elif "tagPriCost" in toll and toll["tagPriCost"] is not None:
@@ -198,11 +236,26 @@ class RouteController:
                     fee = _extract_float(toll["prepaidCardCost"])
                 elif "cost" in toll and toll["cost"] is not None:
                     fee = _extract_float(toll["cost"])
+                else:
+                    fee_missing = True
+
+                raw_plaza_id = toll.get("id") or toll.get("plazaId") or toll.get("tollId")
+                plaza_id: int | None = None
+                if raw_plaza_id is not None:
+                    try:
+                        plaza_id = int(raw_plaza_id)
+                    except (TypeError, ValueError):
+                        plaza_id = None
+
+                nh_number = toll.get("road") or toll.get("highway") or toll.get("nhNumber")
 
                 tolls_list.append(
                     RawTollItem(
                         name=toll_name,
                         normal_fee=fee,
+                        fee_missing=fee_missing,
+                        plaza_id=plaza_id,
+                        nh_number=str(nh_number) if nh_number else None,
                         latitude=toll.get("lat"),
                         longitude=toll.get("lng")
                     )

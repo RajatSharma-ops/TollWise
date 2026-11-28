@@ -8,7 +8,7 @@
 
 1. **User Input**: User submits `origin`, `destination`, and `annual_pass: true | false` via the web application or REST API.
 2. **Route Provider (TollGuru)**: TollWise queries the TollGuru API to retrieve all route alternatives (e.g. 3 routes for Delhi → Jaipur), including distance, duration, toll plazas, and standard fees.
-3. **Plaza Matching**: Each toll plaza is normalized and evaluated independently against the official NHAI Annual Pass PDF dataset.
+3. **Plaza Matching**: Each toll plaza is normalized and evaluated independently against the cached Rajmargyatra NHAI Annual Pass dataset (`data/eligible_toll_plazas.json`), loaded once into memory at FastAPI startup.
 4. **Payable Toll Calculation**:
    - `COVERED`: Plaza confidently matched with NHAI dataset ➔ Payable fee = **₹0** (when `annual_pass: true`).
    - `NOT_COVERED`: Plaza confidently determined not covered ➔ Payable fee = **Standard TollGuru Fee**.
@@ -22,8 +22,8 @@
 ```
 TollWise/
 ├── data/
-│   ├── README.md               # Instructions for dataset placement
-│   └── NH-Plazas.pdf           # Official NHAI/IHMCL Annual Pass eligible plaza PDF
+│   ├── README.md                   # Instructions for dataset ingestion & refresh
+│   └── eligible_toll_plazas.json   # Persisted Rajmargyatra eligible plazas dataset (generated)
 ├── frontend/                   # React + Vite Frontend Web App
 │   ├── public/                 # Static assets
 │   ├── src/                    # Components (RouteShow, Ticket, SearchBar, etc.)
@@ -34,11 +34,11 @@ TollWise/
 │   ├── package.json            # Node.js dependencies & scripts
 │   └── vite.config.ts          # Vite configuration with API proxying to backend
 ├── src/                        # FastAPI Backend Application
-│   ├── annual_pass/            # Feature: Annual Pass PDF loading & plaza evaluation
+│   ├── annual_pass/            # Feature: Annual Pass JSON loading & plaza evaluation
 │   │   ├── __init__.py
-│   │   ├── controller.py       # Dataset loader & plaza matching logic
+│   │   ├── controller.py       # In-memory index loader & strict plaza matching logic
 │   │   ├── dtos.py             # Status enums (COVERED, NOT_COVERED, UNKNOWN)
-│   │   ├── models.py           # Internal PDF plaza domain model
+│   │   ├── models.py           # Eligible plaza & dataset metadata schemas
 │   │   └── router.py           # GET /annual-pass/status endpoint
 │   ├── routes/                 # Feature: Route search & toll orchestration
 │   │   ├── __init__.py
@@ -46,12 +46,17 @@ TollWise/
 │   │   ├── dtos.py             # RouteSearchRequest & RouteSearchResponse schemas
 │   │   ├── models.py           # Internal route & toll domain data containers
 │   │   └── router.py           # POST /routes/search endpoint
+│   ├── scripts/                # Manual management commands
+│   │   ├── __init__.py
+│   │   ├── fetch_rajmargyatra.mjs      # Browser-based Rajmargyatra UI fetcher
+│   │   └── update_eligible_plazas.py   # Explicit dataset ingestion & atomic JSON writer
 │   ├── utils/                  # Shared Utilities
 │   │   ├── __init__.py
-│   │   ├── pdf_parser.py       # Dynamic text/table extractor for PDF
 │   │   ├── text_normalizer.py  # Plaza name string normalizer
 │   │   └── tollguru_client.py  # Async HTTP client for TollGuru API v2
 │   └── __init__.py
+├── tests/
+│   └── test_nhai_eligibility.py # Mocked unit & API contract tests
 ├── docker/
 │   └── Dockerfile              # Container build definition
 ├── .dockerignore               # Docker ignore rules
@@ -83,16 +88,22 @@ cp .env.example .env
 Edit `.env`:
 ```ini
 TOLLGURU_API_KEY=your_actual_tollguru_api_key
-NHAI_PDF_PATH=data/NH-Plazas.pdf
+NHAI_ELIGIBLE_PLAZAS_PATH=data/eligible_toll_plazas.json
 HOST=127.0.0.1
 PORT=8000
 ```
 
-### 3. Add NHAI Annual Pass PDF
-Ensure your official NHAI Annual Pass PDF is placed at:
+### 3. Ingest NHAI Annual Pass Eligible Plazas Dataset (Manual One-Time / Explicit Update)
+TollWise does **not** fetch Rajmargyatra data on server startup, on a timer, or during route searches. Instead, run the standalone ingestion command explicitly (requires Node.js 20+ and Google Chrome / Chromium on the machine running the command):
+
 ```bash
-data/NH-Plazas.pdf
+source venv/bin/activate
+python -m src.scripts.update_eligible_plazas
 ```
+
+This fetches the official eligible toll-plaza list from `https://rajmargyatra.nhai.gov.in/eligible-toll-plazas`, validates and deduplicates by `tollplaza_id`, and atomically writes `data/eligible_toll_plazas.json`.
+
+> **Updating & Restarting:** To refresh the dataset later, re-run `python -m src.scripts.update_eligible_plazas`. A running FastAPI server continues using its already-loaded in-memory dataset until you **restart** the server/container.
 
 ### 4. Install Dependencies
 
@@ -120,7 +131,7 @@ The easiest way to run TollWise is with Docker. Both the backend API and fronten
 #### Prerequisites
 - [Docker](https://docs.docker.com/get-docker/) & [Docker Compose](https://docs.docker.com/compose/install/)
 - A `.env` file in the project root (see [Environment Configuration](#2-environment-configuration))
-- NHAI Annual Pass PDF at `data/NH-Plazas.pdf`
+- Persisted NHAI dataset at `data/eligible_toll_plazas.json` (generated on the host via `python -m src.scripts.update_eligible_plazas` and mounted into `/app/data`)
 
 #### Run with Docker Compose (Full Stack)
 ```bash
@@ -288,4 +299,5 @@ npm run dev
 | **Distance & Duration Parsing** | **VERIFIED** | Correctly parses numeric values from text/metric objects |
 | **Annual Pass OFF (`annual_pass: false`)** | **VERIFIED** | Standard TollGuru fees returned for all plazas |
 | **Annual Pass ON (`annual_pass: true`)** | **VERIFIED** | Covered plazas set to ₹0 fee, non-covered plazas retain standard fee |
-| **NHAI PDF Dataset Parsing** | **VERIFIED** | Dynamically parses eligible plaza list from `data/NH-Plazas.pdf` |
+| **Rajmargyatra JSON Dataset Ingestion & Caching** | **VERIFIED** | Explicitly ingested to `data/eligible_toll_plazas.json` and cached in memory at startup |
+| **Automated Unit & Contract Tests** | **VERIFIED** | `python -m unittest discover -s tests -v` (15 mocked tests passing) |

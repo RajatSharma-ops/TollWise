@@ -3,11 +3,12 @@ import logging
 
 from src.routes.dtos import RouteSearchRequest, RouteSearchResponse
 from src.routes.controller import RouteController
+from src.annual_pass.controller import get_annual_pass_controller
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/routes", tags=["Routes"])
-route_controller = RouteController()
+route_controller = RouteController(annual_pass_controller=get_annual_pass_controller())
 
 
 @router.post("/search", response_model=RouteSearchResponse, status_code=status.HTTP_200_OK)
